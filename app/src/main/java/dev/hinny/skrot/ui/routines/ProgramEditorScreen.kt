@@ -19,6 +19,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.AlertDialog
@@ -64,9 +66,12 @@ import dev.hinny.skrot.ui.common.rememberReorderState
 import dev.hinny.skrot.ui.common.reorderableRow
 import dev.hinny.skrot.ui.common.EditHistory
 import dev.hinny.skrot.ui.common.PendingChangesBar
+import dev.hinny.skrot.ui.common.UnsavedChangesGuard
 import dev.hinny.skrot.ui.common.vector
 import dev.hinny.skrot.ui.common.vectorOrNull
 import dev.hinny.skrot.ui.containerViewModel
+import dev.hinny.skrot.ui.session.StartFlowHost
+import dev.hinny.skrot.ui.session.StartSessionViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
@@ -289,6 +294,26 @@ fun ProgramEditorScreen(
     }
     val dayReorder = rememberReorderState { from, to -> vm.moveDay(from, to) }
     val orderLocked = rememberReorderLock(settings.listsLockedByDefault)
+    val startVm = containerViewModel(container) { c, _ -> StartSessionViewModel(c) }
+    var startTarget by remember { mutableStateOf<Pair<RoutineWithDays?, RoutineDay?>?>(null) }
+
+    // Leaving is the moment the draft is kept, not lost: Done applies it, and
+    // Back asks. Once only, so a second tap cannot pop the screen below.
+    var leaving by remember { mutableStateOf(false) }
+    val saveAndLeave = {
+        if (!leaving) {
+            leaving = true
+            vm.applyChanges { nav.popBackStack() }
+        }
+    }
+    UnsavedChangesGuard(
+        hasPendingChanges = hasPendingChanges,
+        onSave = saveAndLeave,
+        onDiscard = {
+            vm.cancelChanges()
+            nav.popBackStack()
+        },
+    )
 
     Column(Modifier.fillMaxSize()) {
     LazyColumn(
@@ -316,7 +341,7 @@ fun ProgramEditorScreen(
                     Icon(Icons.Filled.Delete, stringResource(R.string.delete))
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = { nav.popBackStack() }) {
+                TextButton(onClick = saveAndLeave) {
                     Text(stringResource(R.string.done))
                 }
             }
@@ -515,6 +540,24 @@ fun ProgramEditorScreen(
                                 Text(day.description, style = MaterialTheme.typography.bodySmall)
                             }
                         }
+                        IconButton(onClick = {
+                            vm.applyThenOpenDay(day.id) { id -> nav.navigate(Routes.day(id)) }
+                        }) {
+                            Icon(Icons.Filled.Edit, stringResource(R.string.edit_day))
+                        }
+                        // Any program's day can be started from here, not just
+                        // the active one's: the program is saved first, so the
+                        // workout is built from what is on screen.
+                        IconButton(onClick = {
+                            vm.applyThenOpenDay(day.id) { id ->
+                                val program = vm.routine.value
+                                val picked = program?.days?.find { it.id == id }
+                                // Both or neither: (null, null) means "empty workout".
+                                if (program != null && picked != null) startTarget = program to picked
+                            }
+                        }) {
+                            Icon(Icons.Filled.PlayArrow, stringResource(R.string.start_this_day))
+                        }
                         IconButton(onClick = { vm.deleteDay(day) }) {
                             Icon(Icons.Filled.Delete, stringResource(R.string.delete))
                         }
@@ -545,6 +588,15 @@ fun ProgramEditorScreen(
         PendingChangesBar(onApply = { vm.applyChanges() }, onCancel = { vm.cancelChanges() })
     }
     }
+
+    StartFlowHost(
+        vm = startVm,
+        nav = nav,
+        settings = settings,
+        gyms = gyms,
+        startTarget = startTarget,
+        onClearTarget = { startTarget = null },
+    )
 
     if (showAddDay) {
         var dayName by remember { mutableStateOf("") }

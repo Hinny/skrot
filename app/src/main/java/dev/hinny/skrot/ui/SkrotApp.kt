@@ -58,6 +58,7 @@ import androidx.navigation.navArgument
 import dev.hinny.skrot.AppContainer
 import dev.hinny.skrot.R
 import dev.hinny.skrot.data.prefs.Settings
+import dev.hinny.skrot.domain.CoachTrigger
 import dev.hinny.skrot.ui.body.BodyScreen
 import dev.hinny.skrot.ui.common.LocalEquipmentDisplay
 import dev.hinny.skrot.ui.common.LocalExerciseNameLanguage
@@ -117,7 +118,9 @@ object Routes {
     fun program(id: Long) = "program/$id"
     fun day(id: Long) = "day/$id"
     fun workout(id: Long) = "workout/$id"
-    fun summary(id: Long) = "summary/$id"
+    /** [coach]: what the coach says about the session, shown on the summary. */
+    fun summary(id: Long, coach: List<CoachTrigger> = emptyList()) =
+        if (coach.isEmpty()) "summary/$id" else "summary/$id?coach=${coach.joinToString(",")}"
     fun exercise(id: Long) = "exercise/$id"
     fun historySession(id: Long) = "history/$id"
 
@@ -228,9 +231,23 @@ fun SkrotApp(container: AppContainer, settings: Settings) {
                 arguments = listOf(navArgument("id") { type = NavType.LongType }),
             ) { WorkoutScreen(container, settings, navController, it.arguments!!.getLong("id")) }
             composable(
-                "summary/{id}",
-                arguments = listOf(navArgument("id") { type = NavType.LongType }),
-            ) { SessionSummaryScreen(container, settings, navController, it.arguments!!.getLong("id")) }
+                "summary/{id}?coach={coach}",
+                arguments = listOf(
+                    navArgument("id") { type = NavType.LongType },
+                    navArgument("coach") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
+                ),
+            ) {
+                val coach = it.arguments?.getString("coach").orEmpty()
+                    .split(",")
+                    .mapNotNull { name -> CoachTrigger.entries.find { t -> t.name == name } }
+                SessionSummaryScreen(
+                    container, settings, navController, it.arguments!!.getLong("id"), coach,
+                )
+            }
             composable(Routes.EXERCISES) { ExercisesScreen(container, navController) }
             composable(Routes.HISTORY) { SessionHistoryScreen(container, navController) }
             composable(

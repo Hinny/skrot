@@ -10,12 +10,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -23,13 +29,16 @@ import androidx.lifecycle.viewModelScope
 import androidx.navigation.NavHostController
 import dev.hinny.skrot.AppContainer
 import dev.hinny.skrot.R
+import dev.hinny.skrot.data.db.saveSessionAsProgram
 import dev.hinny.skrot.data.prefs.Settings
+import dev.hinny.skrot.domain.CoachTrigger
 import dev.hinny.skrot.domain.PrDetector
 import dev.hinny.skrot.domain.PrType
 import dev.hinny.skrot.domain.SetRecord
 import dev.hinny.skrot.domain.Units
 import dev.hinny.skrot.domain.VolumeCalculator
 import dev.hinny.skrot.ui.Routes
+import dev.hinny.skrot.ui.common.CoachMessages
 import dev.hinny.skrot.ui.common.formatDuration
 import dev.hinny.skrot.ui.containerViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,10 +50,21 @@ data class SummaryUiState(
     val totalVolumeKg: Double = 0.0,
     val exerciseCount: Int = 0,
     val prs: List<Pair<String, PrType>> = emptyList(),
+    /** Started from scratch, so it can still be saved as a program. */
+    val fromScratch: Boolean = false,
+    /** Name of the program it was saved as from here, once it has been. */
+    val savedAsProgram: String? = null,
     val loaded: Boolean = false,
 )
 
 class SummaryViewModel(container: AppContainer, private val sessionId: Long) : ViewModel() {
+    fun saveAsProgram(programName: String, dayName: String) {
+        viewModelScope.launch {
+            db.saveSessionAsProgram(sessionId, programName, dayName) ?: return@launch
+            state.value = state.value.copy(fromScratch = false, savedAsProgram = programName)
+        }
+    }
+
     private val db = container.db
     val state = MutableStateFlow(SummaryUiState())
 
@@ -84,6 +104,7 @@ class SummaryViewModel(container: AppContainer, private val sessionId: Long) : V
                 totalVolumeKg = volume,
                 exerciseCount = content.exercises.size,
                 prs = prs,
+                fromScratch = session.routineId == null,
                 loaded = true,
             )
         }
@@ -109,11 +130,21 @@ fun SessionSummaryScreen(
     settings: Settings,
     nav: NavHostController,
     sessionId: Long,
+    coach: List<CoachTrigger> = emptyList(),
 ) {
     val vm = containerViewModel(container, key = "summary_$sessionId") { c, _ ->
         SummaryViewModel(c, sessionId)
     }
     val state by vm.state.collectAsState()
+    var showSaveAsProgram by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    // Picked once, so the line doesn't change on every recomposition. The
+    // coach speaks here rather than over the workout screen, where waiting
+    // for the message would have held up the move to this summary.
+    val coachLines = remember(sessionId) {
+        if (!settings.coachEnabled) emptyList()
+        else coach.mapNotNull { CoachMessages.random(context, settings.coachPersonality, it) }
+    }
 
     Column(
         modifier = Modifier
@@ -126,6 +157,21 @@ fun SessionSummaryScreen(
             stringResource(R.string.session_summary),
             style = MaterialTheme.typography.headlineMedium,
         )
+
+        coachLines.forEach { line ->
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    line,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        }
 
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -157,10 +203,34 @@ fun SessionSummaryScreen(
             }
         }
 
+        if (state.fromScratch) {
+            OutlinedButton(
+                onClick = { showSaveAsProgram = true },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(stringResource(R.string.save_as_program)) }
+        }
+        state.savedAsProgram?.let { name ->
+            Text(
+                stringResource(R.string.saved_as_program, name),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+
         Button(
             onClick = { nav.popBackStack(Routes.HOME, inclusive = false) },
             modifier = Modifier.fillMaxWidth(),
         ) { Text(stringResource(R.string.done)) }
+    }
+
+    if (showSaveAsProgram) {
+        SaveAsProgramDialog(
+            onDismiss = { showSaveAsProgram = false },
+            onSave = { programName, dayName ->
+                showSaveAsProgram = false
+                vm.saveAsProgram(programName, dayName)
+            },
+        )
     }
 }
 

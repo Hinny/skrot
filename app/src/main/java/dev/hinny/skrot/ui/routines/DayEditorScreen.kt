@@ -62,6 +62,7 @@ import dev.hinny.skrot.ui.common.reorderableRow
 import dev.hinny.skrot.ui.common.NewExercise
 import dev.hinny.skrot.ui.common.EditHistory
 import dev.hinny.skrot.ui.common.PendingChangesBar
+import dev.hinny.skrot.ui.common.UnsavedChangesGuard
 import dev.hinny.skrot.ui.common.loadFieldLabel
 import dev.hinny.skrot.ui.common.displayName
 import dev.hinny.skrot.ui.common.vector
@@ -178,11 +179,17 @@ class DayEditorViewModel(
      * sets the draft dropped are deleted, the ones it invented (negative ids)
      * are inserted, the rest updated. Deletion happens here and only here, so
      * a removal you cancel never cascades.
+     *
+     * @param onWritten runs once the draft is on disk; leaving the screen any
+     *   earlier would cancel the write along with this ViewModel
      */
-    fun applyChanges() {
+    fun applyChanges(onWritten: () -> Unit = {}) {
         val content = day.value ?: return
         val baseline = edits.baseline
-        if (content == baseline) return
+        if (content == baseline) {
+            onWritten()
+            return
+        }
         // Only rows the draft invented need their real ids read back; a plain
         // field edit must not re-read the day (auto-apply mode writes on every
         // keystroke, and reloading under the cursor loses input).
@@ -224,6 +231,7 @@ class DayEditorViewModel(
             } else {
                 edits.rebaseline(content)
             }
+            onWritten()
         }
     }
 
@@ -418,6 +426,24 @@ fun DayEditorScreen(
     val blockReorder = rememberReorderState { from, to -> vm.moveBlock(from, to) }
     val orderLocked = rememberReorderLock(settings.listsLockedByDefault)
 
+    // Leaving keeps the draft rather than losing it: Done applies it, and Back
+    // asks. Once only, so a second tap cannot pop the screen below.
+    var leaving by remember { mutableStateOf(false) }
+    val saveAndLeave = {
+        if (!leaving) {
+            leaving = true
+            vm.applyChanges { nav.popBackStack() }
+        }
+    }
+    UnsavedChangesGuard(
+        hasPendingChanges = hasPendingChanges,
+        onSave = saveAndLeave,
+        onDiscard = {
+            vm.cancelChanges()
+            nav.popBackStack()
+        },
+    )
+
     Column(Modifier.fillMaxSize()) {
     LazyColumn(
         modifier = Modifier
@@ -435,7 +461,7 @@ fun DayEditorScreen(
                     Icon(Icons.Filled.Redo, stringResource(R.string.redo))
                 }
                 ReorderLockButton(orderLocked)
-                TextButton(onClick = { nav.popBackStack() }) {
+                TextButton(onClick = saveAndLeave) {
                     Text(stringResource(R.string.done))
                 }
             }
