@@ -1,5 +1,6 @@
 package dev.hinny.skrot.ui.body
 
+import dev.hinny.skrot.ui.common.FabClearance
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -263,7 +264,7 @@ fun BodyScreen(container: AppContainer, settings: Settings) {
                     }
                 }
             }
-            item { Spacer(Modifier.height(80.dp)) }
+            item { Spacer(Modifier.height(FabClearance)) }
         }
     }
 

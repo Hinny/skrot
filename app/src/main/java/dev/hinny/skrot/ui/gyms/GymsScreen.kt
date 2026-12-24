@@ -1,5 +1,7 @@
 package dev.hinny.skrot.ui.gyms
 
+import dev.hinny.skrot.ui.common.FabClearance
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -307,6 +309,7 @@ fun GymsScreen(container: AppContainer, settings: Settings) {
                     .fillMaxSize()
                     .padding(padding)
                     .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(bottom = FabClearance),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item {

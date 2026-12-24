@@ -331,6 +331,14 @@ fun CompactValueButton(
 }
 
 /**
+ * Empty space left under the last item of a list that has a floating "New …"
+ * button, so the list can scroll that item clear of the button: without it the
+ * last row sat underneath and could not be tapped. The button is 56 dp tall
+ * with a 16 dp margin; the rest is room to spare.
+ */
+val FabClearance = 96.dp
+
+/**
  * Bottom bar shown when "confirm library edits" is on and there are unsaved
  * changes: Apply writes them, Cancel reverts to the last-confirmed state.
  * Shared by the exercise, program, day and gym editors.
