@@ -69,6 +69,7 @@ import dev.hinny.skrot.ui.common.vector
 import dev.hinny.skrot.ui.containerViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Target reps for a freshly planned set: the bottom of the old 8-12 default, the
@@ -184,54 +185,58 @@ class DayEditorViewModel(
      *   earlier would cancel the write along with this ViewModel
      */
     fun applyChanges(onWritten: () -> Unit = {}) {
+        // One write at a time, each diffing the draft as it is by then against
+        // what the last one wrote: auto-apply mode writes on every change, and
+        // two overlapping writes would each insert the same new rows.
+        viewModelScope.launch {
+            edits.writeLock.withLock { write() }
+            onWritten()
+        }
+    }
+
+    private suspend fun write() {
         val content = day.value ?: return
         val baseline = edits.baseline
-        if (content == baseline) {
-            onWritten()
-            return
-        }
+        if (content == baseline) return
         // Only rows the draft invented need their real ids read back; a plain
         // field edit must not re-read the day (auto-apply mode writes on every
         // keystroke, and reloading under the cursor loses input).
         val hasNewRows = content.exercises.any { pe ->
             pe.planned.id <= 0 || pe.sets.any { it.id <= 0 }
         } || (baseline?.exercises?.size ?: 0) != content.exercises.size
-        viewModelScope.launch {
-            val dao = db.routineDao()
-            dao.updateDay(content.day)
+        val dao = db.routineDao()
+        dao.updateDay(content.day)
 
-            val old = baseline?.exercises ?: emptyList()
-            for (gone in old) {
-                if (content.exercises.none { it.planned.id == gone.planned.id }) {
-                    dao.plannedExerciseById(gone.planned.id)
-                        ?.let { dao.deletePlannedExercise(it) }
-                }
+        val old = baseline?.exercises ?: emptyList()
+        for (gone in old) {
+            if (content.exercises.none { it.planned.id == gone.planned.id }) {
+                dao.plannedExerciseById(gone.planned.id)
+                    ?.let { dao.deletePlannedExercise(it) }
             }
-            for (pe in content.exercises) {
-                val realId = if (pe.planned.id > 0) {
-                    dao.updatePlannedExercise(pe.planned)
-                    pe.planned.id
-                } else {
-                    dao.insertPlannedExercise(pe.planned.copy(id = 0, dayId = dayId))
-                }
-                val oldSets = old.find { it.planned.id == pe.planned.id }?.sets ?: emptyList()
-                for (goneSet in oldSets) {
-                    if (pe.sets.none { it.id == goneSet.id }) dao.deletePlannedSet(goneSet)
-                }
-                pe.sortedSets.forEachIndexed { position, set ->
-                    val row = set.copy(plannedExerciseId = realId, position = position)
-                    if (row.id > 0) dao.updatePlannedSet(row) else dao.insertPlannedSet(row.copy(id = 0))
-                }
-            }
-            if (hasNewRows) {
-                val fresh = dao.dayWithContent(dayId)
-                day.value = fresh
-                edits.rebaseline(fresh)
-                edits.clearHistory()
+        }
+        for (pe in content.exercises) {
+            val realId = if (pe.planned.id > 0) {
+                dao.updatePlannedExercise(pe.planned)
+                pe.planned.id
             } else {
-                edits.rebaseline(content)
+                dao.insertPlannedExercise(pe.planned.copy(id = 0, dayId = dayId))
             }
-            onWritten()
+            val oldSets = old.find { it.planned.id == pe.planned.id }?.sets ?: emptyList()
+            for (goneSet in oldSets) {
+                if (pe.sets.none { it.id == goneSet.id }) dao.deletePlannedSet(goneSet)
+            }
+            pe.sortedSets.forEachIndexed { position, set ->
+                val row = set.copy(plannedExerciseId = realId, position = position)
+                if (row.id > 0) dao.updatePlannedSet(row) else dao.insertPlannedSet(row.copy(id = 0))
+            }
+        }
+        if (hasNewRows) {
+            val fresh = dao.dayWithContent(dayId)
+            day.value = fresh
+            edits.rebaseline(fresh)
+            edits.clearHistory()
+        } else {
+            edits.rebaseline(content)
         }
     }
 

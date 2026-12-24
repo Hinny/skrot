@@ -74,6 +74,7 @@ import dev.hinny.skrot.ui.session.StartFlowHost
 import dev.hinny.skrot.ui.session.StartSessionViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 class ProgramEditorViewModel(
     private val container: AppContainer,
@@ -167,34 +168,38 @@ class ProgramEditorViewModel(
      * @param onWritten runs once the draft is on disk and ids are real
      */
     fun applyChanges(onWritten: () -> Unit = {}) {
+        // One write at a time, each diffing the draft as it is by then against
+        // what the last one wrote: auto-apply mode writes on every change, and
+        // two overlapping writes would each insert the same new rows.
+        viewModelScope.launch {
+            edits.writeLock.withLock { write() }
+            onWritten()
+        }
+    }
+
+    private suspend fun write() {
         val content = routine.value ?: return
         val baseline = edits.baseline
-        if (content == baseline) {
-            onWritten()
-            return
-        }
+        if (content == baseline) return
         val hasNewRows = content.days.any { it.id <= 0 } ||
             (baseline?.days?.size ?: 0) != content.days.size
-        viewModelScope.launch {
-            val dao = container.db.routineDao()
-            dao.update(content.routine)
+        val dao = container.db.routineDao()
+        dao.update(content.routine)
 
-            val old = baseline?.days ?: emptyList()
-            for (gone in old) {
-                if (content.days.none { it.id == gone.id }) dao.deleteDay(gone)
-            }
-            for (day in content.days) {
-                if (day.id > 0) dao.updateDay(day) else dao.insertDay(day.copy(id = 0))
-            }
-            if (hasNewRows) {
-                val fresh = dao.withDays(routineId)
-                routine.value = fresh
-                edits.rebaseline(fresh)
-                edits.clearHistory()
-            } else {
-                edits.rebaseline(content)
-            }
-            onWritten()
+        val old = baseline?.days ?: emptyList()
+        for (gone in old) {
+            if (content.days.none { it.id == gone.id }) dao.deleteDay(gone)
+        }
+        for (day in content.days) {
+            if (day.id > 0) dao.updateDay(day) else dao.insertDay(day.copy(id = 0))
+        }
+        if (hasNewRows) {
+            val fresh = dao.withDays(routineId)
+            routine.value = fresh
+            edits.rebaseline(fresh)
+            edits.clearHistory()
+        } else {
+            edits.rebaseline(content)
         }
     }
 

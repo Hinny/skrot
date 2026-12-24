@@ -34,6 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -66,6 +67,7 @@ import dev.hinny.skrot.ui.charts.LineChart
 import dev.hinny.skrot.ui.common.ConfirmDialog
 import dev.hinny.skrot.ui.common.EditHistory
 import dev.hinny.skrot.ui.common.PendingChangesBar
+import dev.hinny.skrot.ui.common.UnsavedChangesGuard
 import dev.hinny.skrot.ui.common.displayCues
 import dev.hinny.skrot.ui.common.displayInstructions
 import dev.hinny.skrot.ui.common.displayName
@@ -113,6 +115,9 @@ class ExerciseDetailViewModel(
 
     /** Set while a measurement-type change is waiting on a decision about the logs. */
     val measurementConflict = MutableStateFlow<MeasurementConflict?>(null)
+
+    /** What to do once the write held up by [measurementConflict] has happened. */
+    private var afterConflict: (() -> Unit)? = null
 
     /** Last-persisted value, as loaded from the database. */
     val exercise = MutableStateFlow<Exercise?>(null)
@@ -187,8 +192,18 @@ class ExerciseDetailViewModel(
         if (!confirmEdits.value) persist(next)
     }
 
-    fun applyChanges() {
-        draft.value?.let { persist(it) }
+    /**
+     * @param onWritten runs once the draft is on disk. A type change that has
+     *   to ask about the logs first defers it until that is settled; backing
+     *   out of the change drops it, leaving you on the screen.
+     */
+    fun applyChanges(onWritten: () -> Unit = {}) {
+        val current = draft.value
+        if (current == null || current == exercise.value) {
+            onWritten()
+            return
+        }
+        persist(current, onWritten)
     }
 
     fun cancelChanges() {
@@ -196,7 +211,7 @@ class ExerciseDetailViewModel(
         edits.clearHistory()
     }
 
-    private fun persist(e: Exercise) {
+    private fun persist(e: Exercise, onWritten: () -> Unit = {}) {
         val saved = exercise.value
         val logged = sets.value
         if (saved != null && saved.measurementType != e.measurementType && logged.isNotEmpty()) {
@@ -206,9 +221,13 @@ class ExerciseDetailViewModel(
                 setCount = logged.size,
                 sessionCount = logged.distinctBy { it.sessionId }.size,
             )
+            afterConflict = onWritten
             return
         }
-        viewModelScope.launch { db.exerciseDao().update(e) }
+        viewModelScope.launch {
+            db.exerciseDao().update(e)
+            onWritten()
+        }
     }
 
     /**
@@ -240,6 +259,8 @@ class ExerciseDetailViewModel(
                 }
             }
             db.exerciseDao().update(target)
+            afterConflict?.invoke()
+            afterConflict = null
         }
     }
 
@@ -247,6 +268,7 @@ class ExerciseDetailViewModel(
     fun cancelMeasurementChange() {
         val conflict = measurementConflict.value ?: return
         measurementConflict.value = null
+        afterConflict = null
         draft.value = draft.value?.copy(measurementType = conflict.from)
     }
 
@@ -311,6 +333,29 @@ fun ExerciseDetailScreen(
     val unitLabel = Units.unitLabel(settings.unit)
     val hasPendingChanges = confirmEdits && draft != saved
 
+    // Leaving keeps the draft rather than losing it: Done applies it, and Back
+    // asks. Once only, so a second tap cannot pop the screen below. A
+    // measurement-type question holds the write up: answering it finishes the
+    // leave, backing out of it keeps you here, free to try again.
+    var leaving by remember { mutableStateOf(false) }
+    LaunchedEffect(measurementConflict) {
+        if (measurementConflict != null) leaving = false
+    }
+    val saveAndLeave = {
+        if (!leaving) {
+            leaving = true
+            vm.applyChanges { nav.popBackStack() }
+        }
+    }
+    UnsavedChangesGuard(
+        hasPendingChanges = hasPendingChanges,
+        onSave = saveAndLeave,
+        onDiscard = {
+            vm.cancelChanges()
+            nav.popBackStack()
+        },
+    )
+
     Column(Modifier.fillMaxSize()) {
     LazyColumn(
         modifier = Modifier
@@ -347,7 +392,7 @@ fun ExerciseDetailScreen(
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = { nav.popBackStack() }) {
+                TextButton(onClick = saveAndLeave) {
                     Text(stringResource(R.string.done))
                 }
             }

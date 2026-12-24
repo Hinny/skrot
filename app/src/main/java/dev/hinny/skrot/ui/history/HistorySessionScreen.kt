@@ -55,11 +55,13 @@ import dev.hinny.skrot.ui.common.ExerciseMeta
 import dev.hinny.skrot.ui.common.ExercisePickerDialog
 import dev.hinny.skrot.ui.common.EditHistory
 import dev.hinny.skrot.ui.common.PendingChangesBar
+import dev.hinny.skrot.ui.common.UnsavedChangesGuard
 import dev.hinny.skrot.ui.common.loadFieldLabel
 import dev.hinny.skrot.ui.common.displayName
 import dev.hinny.skrot.ui.containerViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -209,49 +211,62 @@ class HistorySessionViewModel(
      * Writes the draft to the database as a diff against the baseline: rows the
      * draft dropped are deleted, rows it invented (negative ids) are inserted,
      * the rest are updated. Then everything is re-read so ids are real again.
+     *
+     * @param onWritten runs once the draft is on disk; leaving the screen any
+     *   earlier would cancel the write along with this ViewModel
      */
-    fun applyChanges() {
+    fun applyChanges(onWritten: () -> Unit = {}) {
+        // One write at a time, each diffing the draft as it is by then against
+        // what the last one wrote: auto-apply mode writes on every change, and
+        // two overlapping writes would each insert the same new rows.
+        viewModelScope.launch {
+            edits.writeLock.withLock { write() }
+            onWritten()
+        }
+    }
+
+    private suspend fun write() {
         val content = draft.value ?: return
+        val baseline = edits.baseline
+        if (content == baseline) return
         // Only rows the draft invented need their real ids read back; a plain
         // field edit must not re-read the session (auto-apply mode writes on
         // every keystroke, and reloading under the cursor loses input).
         val hasNewRows = content.exercises.any { se ->
             se.sessionExercise.id <= 0 || se.sets.any { it.id <= 0 }
-        } || (edits.baseline?.exercises?.size ?: 0) != content.exercises.size
-        viewModelScope.launch {
-            val dao = db.sessionDao()
-            dao.updateSession(content.session)
+        } || (baseline?.exercises?.size ?: 0) != content.exercises.size
+        val dao = db.sessionDao()
+        dao.updateSession(content.session)
 
-            val old = edits.baseline?.exercises ?: emptyList()
-            for (gone in old) {
-                if (content.exercises.none { it.sessionExercise.id == gone.sessionExercise.id }) {
-                    // Cascades to the exercise's logged sets.
-                    dao.deleteSessionExercise(gone.sessionExercise)
-                }
+        val old = baseline?.exercises ?: emptyList()
+        for (gone in old) {
+            if (content.exercises.none { it.sessionExercise.id == gone.sessionExercise.id }) {
+                // Cascades to the exercise's logged sets.
+                dao.deleteSessionExercise(gone.sessionExercise)
             }
-            for (se in content.exercises) {
-                val row = se.sessionExercise
-                val realId = if (row.id > 0) {
-                    dao.updateSessionExercise(row)
-                    row.id
-                } else {
-                    dao.insertSessionExercise(row.copy(id = 0))
-                }
-                val oldSets = old.find { it.sessionExercise.id == row.id }?.sets ?: emptyList()
-                for (goneSet in oldSets) {
-                    if (se.sets.none { it.id == goneSet.id }) dao.deleteLoggedSet(goneSet)
-                }
-                se.sortedSets.forEachIndexed { position, set ->
-                    val setRow = set.copy(sessionExerciseId = realId, position = position)
-                    if (setRow.id > 0) dao.updateLoggedSet(setRow)
-                    else dao.insertLoggedSet(setRow.copy(id = 0))
-                }
-            }
-            if (hasNewRows) {
-                reload()
+        }
+        for (se in content.exercises) {
+            val row = se.sessionExercise
+            val realId = if (row.id > 0) {
+                dao.updateSessionExercise(row)
+                row.id
             } else {
-                edits.rebaseline(content)
+                dao.insertSessionExercise(row.copy(id = 0))
             }
+            val oldSets = old.find { it.sessionExercise.id == row.id }?.sets ?: emptyList()
+            for (goneSet in oldSets) {
+                if (se.sets.none { it.id == goneSet.id }) dao.deleteLoggedSet(goneSet)
+            }
+            se.sortedSets.forEachIndexed { position, set ->
+                val setRow = set.copy(sessionExerciseId = realId, position = position)
+                if (setRow.id > 0) dao.updateLoggedSet(setRow)
+                else dao.insertLoggedSet(setRow.copy(id = 0))
+            }
+        }
+        if (hasNewRows) {
+            reload()
+        } else {
+            edits.rebaseline(content)
         }
     }
 
@@ -285,6 +300,24 @@ fun HistorySessionScreen(
     var showAddExercise by remember { mutableStateOf(false) }
     val session = content ?: return
 
+    // Leaving keeps the draft rather than losing it: Done applies it, and Back
+    // asks. Once only, so a second tap cannot pop the screen below.
+    var leaving by remember { mutableStateOf(false) }
+    val saveAndLeave = {
+        if (!leaving) {
+            leaving = true
+            vm.applyChanges { nav.popBackStack() }
+        }
+    }
+    UnsavedChangesGuard(
+        hasPendingChanges = hasPendingChanges,
+        onSave = saveAndLeave,
+        onDiscard = {
+            vm.cancelChanges()
+            nav.popBackStack()
+        },
+    )
+
     val zone = ZoneId.systemDefault()
     val dateFormat = remember { DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm") }
 
@@ -310,7 +343,7 @@ fun HistorySessionScreen(
                         Icon(Icons.Filled.Delete, stringResource(R.string.delete))
                     }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = { nav.popBackStack() }) {
+                    TextButton(onClick = saveAndLeave) {
                         Text(stringResource(R.string.done))
                     }
                 }

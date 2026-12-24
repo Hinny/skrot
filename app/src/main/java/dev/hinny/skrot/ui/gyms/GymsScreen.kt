@@ -1,5 +1,6 @@
 package dev.hinny.skrot.ui.gyms
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -53,6 +54,7 @@ import dev.hinny.skrot.data.model.GymExercise
 import dev.hinny.skrot.data.prefs.Settings
 import dev.hinny.skrot.ui.common.EditHistory
 import dev.hinny.skrot.ui.common.PendingChangesBar
+import dev.hinny.skrot.ui.common.UnsavedChangesGuard
 import dev.hinny.skrot.ui.common.ReorderHandle
 import dev.hinny.skrot.ui.common.ReorderLockButton
 import dev.hinny.skrot.ui.common.rememberReorderLock
@@ -68,6 +70,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class GymsViewModel(private val container: AppContainer) : ViewModel() {
@@ -152,21 +155,31 @@ class GymsViewModel(private val container: AppContainer) : ViewModel() {
         if (!confirmEdits.value) applyChanges()
     }
 
-    /** Writes the draft: the gym row, then the availability list as a diff. */
-    fun applyChanges() {
+    /**
+     * Writes the draft: the gym row, then the availability list as a diff.
+     *
+     * @param onWritten runs once the draft is on disk
+     */
+    fun applyChanges(onWritten: () -> Unit = {}) {
+        // One write at a time, each taking the draft as it is by then.
+        viewModelScope.launch {
+            edits.writeLock.withLock { write() }
+            onWritten()
+        }
+    }
+
+    private suspend fun write() {
         val (gym, available) = snapshot() ?: return
         val baseline = edits.baseline
         if (baseline?.first == gym && baseline.second == available) return
-        viewModelScope.launch {
-            db.gymDao().update(gym)
-            val current = db.gymDao().exerciseIdsAt(gym.id).toSet()
-            for (id in current - available) db.gymDao().removeExercise(gym.id, id)
-            val toAdd = available - current
-            if (toAdd.isNotEmpty()) {
-                db.gymDao().addExercises(toAdd.map { GymExercise(gym.id, it) })
-            }
-            edits.rebaseline(gym to available)
+        db.gymDao().update(gym)
+        val current = db.gymDao().exerciseIdsAt(gym.id).toSet()
+        for (id in current - available) db.gymDao().removeExercise(gym.id, id)
+        val toAdd = available - current
+        if (toAdd.isNotEmpty()) {
+            db.gymDao().addExercises(toAdd.map { GymExercise(gym.id, it) })
         }
+        edits.rebaseline(gym to available)
     }
 
     /** Throws the draft away. Nothing was written, so there is nothing to undo. */
@@ -360,6 +373,19 @@ fun GymsScreen(container: AppContainer, settings: Settings) {
     } else {
         // Gym editor: which exercises are available here
         var name by remember(gym.id, revision) { mutableStateOf(gym.name) }
+        // Closing the editor keeps the draft rather than losing it: Done
+        // applies it, and Back asks — or, with nothing pending, goes back to
+        // the gym list rather than off the screen altogether.
+        val saveAndClose = { vm.applyChanges { vm.exitEditing() } }
+        BackHandler(enabled = !hasPendingChanges) { vm.exitEditing() }
+        UnsavedChangesGuard(
+            hasPendingChanges = hasPendingChanges,
+            onSave = saveAndClose,
+            onDiscard = {
+                vm.cancelChanges()
+                vm.exitEditing()
+            },
+        )
         val exerciseNames = exercises.associateWith { it.displayName() }
         Column(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -380,7 +406,7 @@ fun GymsScreen(container: AppContainer, settings: Settings) {
                         Icon(Icons.Filled.Redo, stringResource(R.string.redo))
                     }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = { vm.exitEditing() }) {
+                    TextButton(onClick = saveAndClose) {
                         Text(stringResource(R.string.done))
                     }
                 }
