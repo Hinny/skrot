@@ -1,5 +1,7 @@
 package dev.hinny.skrot.ui.routines
 
+import dev.hinny.skrot.ui.common.FabClearance
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -125,6 +127,7 @@ fun ProgramsScreen(container: AppContainer, settings: Settings, nav: NavHostCont
                 .fillMaxSize()
                 .padding(padding)
                 .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(bottom = FabClearance),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item {

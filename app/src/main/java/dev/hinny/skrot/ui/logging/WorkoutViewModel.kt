@@ -3,6 +3,7 @@ package dev.hinny.skrot.ui.logging
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.hinny.skrot.AppContainer
+import dev.hinny.skrot.data.db.saveSessionAsProgram
 import dev.hinny.skrot.data.model.Exercise
 import dev.hinny.skrot.data.model.GymExercise
 import dev.hinny.skrot.data.model.GymOverride
@@ -37,7 +38,16 @@ sealed class WorkoutEvent {
 
     /** [exercise] is set for [CoachTrigger.EXERCISE_CUES]: the one whose cues to read. */
     data class Coach(val trigger: CoachTrigger, val exercise: Exercise? = null) : WorkoutEvent()
-    data class Finished(val sessionId: Long) : WorkoutEvent()
+
+    /**
+     * [coach] holds what the coach has to say about the finished session. It is
+     * shown on the summary rather than here: a message on this screen would hold
+     * up the move to the summary until it had timed out.
+     */
+    data class Finished(
+        val sessionId: Long,
+        val coach: List<CoachTrigger> = emptyList(),
+    ) : WorkoutEvent()
 }
 
 class WorkoutViewModel(
@@ -253,17 +263,15 @@ class WorkoutViewModel(
     }
 
     /**
-     * A streak of consecutive training weeks (including this one) triggers
+     * A streak of consecutive training weeks (including this one) earns
      * praise at finish. The streak is the same one Home and Stats show — same
      * calculator, same per-week quota — so all three agree on what a week
      * counts for.
      */
-    private suspend fun checkStreak() {
-        val engine = coachEngine() ?: return
+    private suspend fun streakEarned(): Boolean {
         val dates = db.sessionDao().observeSessionDates(0).first()
         val minPerWeek = container.settingsNow().streakMinPerWeek
-        val streak = StreakCalculator.weeks(dates, minPerWeek)
-        if (streak >= STREAK_WEEKS && engine.offer(CoachTrigger.STREAK)) emit(CoachTrigger.STREAK)
+        return StreakCalculator.weeks(dates, minPerWeek) >= STREAK_WEEKS
     }
 
     fun uncompleteSet(set: LoggedSet) {
@@ -807,9 +815,23 @@ class WorkoutViewModel(
                     db.routineDao().setNextDayIndex(routineId, newIndex)
                 }
             }
-            coachEngine()?.let { if (it.offer(CoachTrigger.SESSION_DONE)) emit(CoachTrigger.SESSION_DONE) }
-            checkStreak()
-            events.emit(WorkoutEvent.Finished(sessionId))
+            val coachLines = buildList {
+                val engine = coachEngine() ?: return@buildList
+                if (engine.offer(CoachTrigger.SESSION_DONE)) add(CoachTrigger.SESSION_DONE)
+                if (streakEarned() && engine.offer(CoachTrigger.STREAK)) add(CoachTrigger.STREAK)
+            }
+            events.emit(WorkoutEvent.Finished(sessionId, coachLines))
+        }
+    }
+
+    /**
+     * Saves a workout started from scratch as a new program; see
+     * [saveSessionAsProgram]. [onSaved] gets the program's id.
+     */
+    fun saveAsProgram(programName: String, dayName: String, onSaved: (Long) -> Unit = {}) {
+        viewModelScope.launch {
+            val id = db.saveSessionAsProgram(sessionId, programName, dayName) ?: return@launch
+            onSaved(id)
         }
     }
 

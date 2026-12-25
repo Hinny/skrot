@@ -44,12 +44,24 @@ class EditHistoryTest {
     }
 
     @Test
-    fun `with confirmation off every change re-baselines and nothing is pending`() {
+    fun `with confirmation off nothing is pending`() {
         val h = history(confirm = false)
         h.rebaseline("a")
         h.refresh("b")
-        assertEquals("b", h.baseline)
         assertFalse(h.hasPendingChanges.value)
+    }
+
+    @Test
+    fun `with confirmation off the baseline waits for the write`() {
+        // The write that follows each change diffs the draft against the
+        // baseline. Moving it in refresh made the two equal before the write
+        // ran, so auto-apply mode wrote nothing at all.
+        val h = history(confirm = false)
+        h.rebaseline("a")
+        h.refresh("b")
+        assertEquals("a", h.baseline)
+        h.rebaseline("b")
+        assertEquals("b", h.baseline)
     }
 
     @Test

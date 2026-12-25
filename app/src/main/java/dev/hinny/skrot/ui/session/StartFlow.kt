@@ -182,9 +182,30 @@ fun WorkoutPickerDialog(
         },
         title = { Text(stringResource(R.string.choose_workout)) },
         text = {
+            // Every program, under its own heading, the active one included
+            // but not favoured. A program without days is still listed, so it
+            // does not look as though only some programs can be started.
             LazyColumn {
                 routines.forEach { r ->
-                    items(r.sortedDays.size) { i ->
+                    item(key = "program_${r.routine.id}") {
+                        Text(
+                            r.routine.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 12.dp, bottom = 2.dp, start = 4.dp),
+                        )
+                    }
+                    if (r.sortedDays.isEmpty()) {
+                        item(key = "empty_${r.routine.id}") {
+                            Text(
+                                stringResource(R.string.program_no_days),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                            )
+                        }
+                    }
+                    items(r.sortedDays.size, key = { i -> "day_${r.sortedDays[i].id}" }) { i ->
                         val day = r.sortedDays[i]
                         Column(
                             Modifier
@@ -194,7 +215,7 @@ fun WorkoutPickerDialog(
                         ) {
                             Text(day.name, style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                "${r.routine.name} · ${lastPerformedText(lastByDay[day.id])}",
+                                lastPerformedText(lastByDay[day.id]),
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }

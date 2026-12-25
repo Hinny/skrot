@@ -1,6 +1,7 @@
 package dev.hinny.skrot.ui.common
 
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
 
 /**
  * The Apply/Cancel and undo/redo bookkeeping every editor in the app needs.
@@ -51,9 +52,20 @@ class EditHistory<T : Any> {
      */
     val revision = MutableStateFlow(0)
 
-    /** Last-confirmed state; only meaningful while [confirmEdits] is on. */
+    /**
+     * Last state written (or loaded). Editors diff the draft against it when
+     * they write, so with [confirmEdits] off it must stay put until the write
+     * has happened — see [refresh].
+     */
     var baseline: T? = null
         private set
+
+    /**
+     * Held by an editor while it writes, so writes happen one at a time. With
+     * confirmation off every change writes; two overlapping writes would both
+     * diff against the same baseline and insert the same new rows twice.
+     */
+    val writeLock = Mutex()
 
     private val undoStack = ArrayDeque<T>()
     private val redoStack = ArrayDeque<T>()
@@ -97,10 +109,15 @@ class EditHistory<T : Any> {
 
     /**
      * Recomputes [hasPendingChanges] against [current]. With confirmation off
-     * every change re-baselines immediately, so the bar never appears.
+     * the bar never appears, because every change is written straight away.
+     *
+     * It does not move [baseline], though: the write that follows diffs the
+     * draft against it, and it used to find the two already equal and write
+     * nothing — a new program day, say, stayed a draft with no real id and was
+     * gone once the screen closed. The editor re-baselines after writing.
      */
     fun refresh(current: T?) {
-        if (!confirmEdits.value) rebaseline(current) else hasPendingChanges.value = current != baseline
+        hasPendingChanges.value = confirmEdits.value && current != baseline
     }
 
     /** Forgets the undo and redo stacks, leaving [baseline] alone. */

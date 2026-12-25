@@ -158,6 +158,7 @@ fun WorkoutScreen(
     var showFinish by remember { mutableStateOf(false) }
     var sessionMenuOpen by remember { mutableStateOf(false) }
     var showApplyToPlan by remember { mutableStateOf(false) }
+    var showSaveAsProgram by remember { mutableStateOf(false) }
     var allExercises by remember { mutableStateOf(listOf<Exercise>()) }
     var elapsed by remember { mutableLongStateOf(0L) }
 
@@ -202,23 +203,28 @@ fun WorkoutScreen(
     }
 
     val prPrefix = stringResource(R.string.new_pr)
+    // Each message is shown from its own coroutine. showSnackbar suspends until
+    // the message is gone, so awaiting it here would hold every later event —
+    // Finished included — behind a coach line until it timed out, or for good
+    // when coach messages wait to be dismissed. The host queues them itself.
     LaunchedEffect(Unit) {
         vm.events.collect { event ->
             when (event) {
                 is WorkoutEvent.Finished -> {
-                    nav.navigate(Routes.summary(event.sessionId)) {
+                    snackbar.currentSnackbarData?.dismiss()
+                    nav.navigate(Routes.summary(event.sessionId, event.coach)) {
                         popUpTo(Routes.HOME)
                     }
                 }
 
-                is WorkoutEvent.Pr -> {
+                is WorkoutEvent.Pr -> launch {
                     if (settings.hapticFeedback) {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     }
                     snackbar.showSnackbar("$prPrefix ${event.exerciseName}")
                 }
 
-                is WorkoutEvent.Coach -> {
+                is WorkoutEvent.Coach -> launch {
                     val cueList = event.exercise?.cuesFor(settings.exerciseNameLanguage)
                     val message = if (cueList != null) {
                         CoachMessages.cues(context, settings.coachPersonality, cueList)
@@ -299,6 +305,17 @@ fun WorkoutScreen(
                                 onClick = {
                                     sessionMenuOpen = false
                                     showApplyToPlan = true
+                                },
+                            )
+                        }
+                        // Started from scratch: no day to write back to, but it
+                        // can become one.
+                        if (bar != null && bar.session.routineId == null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.save_as_program)) },
+                                onClick = {
+                                    sessionMenuOpen = false
+                                    showSaveAsProgram = true
                                 },
                             )
                         }
@@ -610,6 +627,21 @@ fun WorkoutScreen(
             dismissButton = {
                 TextButton(onClick = { showDiscard = false }) {
                     Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+    if (showSaveAsProgram) {
+        SaveAsProgramDialog(
+            onDismiss = { showSaveAsProgram = false },
+            onSave = { programName, dayName ->
+                showSaveAsProgram = false
+                vm.saveAsProgram(programName, dayName) {
+                    scope.launch {
+                        snackbar.showSnackbar(
+                            context.getString(R.string.saved_as_program, programName),
+                        )
+                    }
                 }
             },
         )

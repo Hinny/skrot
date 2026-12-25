@@ -62,12 +62,14 @@ import dev.hinny.skrot.ui.common.reorderableRow
 import dev.hinny.skrot.ui.common.NewExercise
 import dev.hinny.skrot.ui.common.EditHistory
 import dev.hinny.skrot.ui.common.PendingChangesBar
+import dev.hinny.skrot.ui.common.UnsavedChangesGuard
 import dev.hinny.skrot.ui.common.loadFieldLabel
 import dev.hinny.skrot.ui.common.displayName
 import dev.hinny.skrot.ui.common.vector
 import dev.hinny.skrot.ui.containerViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Target reps for a freshly planned set: the bottom of the old 8-12 default, the
@@ -178,8 +180,21 @@ class DayEditorViewModel(
      * sets the draft dropped are deleted, the ones it invented (negative ids)
      * are inserted, the rest updated. Deletion happens here and only here, so
      * a removal you cancel never cascades.
+     *
+     * @param onWritten runs once the draft is on disk; leaving the screen any
+     *   earlier would cancel the write along with this ViewModel
      */
-    fun applyChanges() {
+    fun applyChanges(onWritten: () -> Unit = {}) {
+        // One write at a time, each diffing the draft as it is by then against
+        // what the last one wrote: auto-apply mode writes on every change, and
+        // two overlapping writes would each insert the same new rows.
+        viewModelScope.launch {
+            edits.writeLock.withLock { write() }
+            onWritten()
+        }
+    }
+
+    private suspend fun write() {
         val content = day.value ?: return
         val baseline = edits.baseline
         if (content == baseline) return
@@ -189,41 +204,39 @@ class DayEditorViewModel(
         val hasNewRows = content.exercises.any { pe ->
             pe.planned.id <= 0 || pe.sets.any { it.id <= 0 }
         } || (baseline?.exercises?.size ?: 0) != content.exercises.size
-        viewModelScope.launch {
-            val dao = db.routineDao()
-            dao.updateDay(content.day)
+        val dao = db.routineDao()
+        dao.updateDay(content.day)
 
-            val old = baseline?.exercises ?: emptyList()
-            for (gone in old) {
-                if (content.exercises.none { it.planned.id == gone.planned.id }) {
-                    dao.plannedExerciseById(gone.planned.id)
-                        ?.let { dao.deletePlannedExercise(it) }
-                }
+        val old = baseline?.exercises ?: emptyList()
+        for (gone in old) {
+            if (content.exercises.none { it.planned.id == gone.planned.id }) {
+                dao.plannedExerciseById(gone.planned.id)
+                    ?.let { dao.deletePlannedExercise(it) }
             }
-            for (pe in content.exercises) {
-                val realId = if (pe.planned.id > 0) {
-                    dao.updatePlannedExercise(pe.planned)
-                    pe.planned.id
-                } else {
-                    dao.insertPlannedExercise(pe.planned.copy(id = 0, dayId = dayId))
-                }
-                val oldSets = old.find { it.planned.id == pe.planned.id }?.sets ?: emptyList()
-                for (goneSet in oldSets) {
-                    if (pe.sets.none { it.id == goneSet.id }) dao.deletePlannedSet(goneSet)
-                }
-                pe.sortedSets.forEachIndexed { position, set ->
-                    val row = set.copy(plannedExerciseId = realId, position = position)
-                    if (row.id > 0) dao.updatePlannedSet(row) else dao.insertPlannedSet(row.copy(id = 0))
-                }
-            }
-            if (hasNewRows) {
-                val fresh = dao.dayWithContent(dayId)
-                day.value = fresh
-                edits.rebaseline(fresh)
-                edits.clearHistory()
+        }
+        for (pe in content.exercises) {
+            val realId = if (pe.planned.id > 0) {
+                dao.updatePlannedExercise(pe.planned)
+                pe.planned.id
             } else {
-                edits.rebaseline(content)
+                dao.insertPlannedExercise(pe.planned.copy(id = 0, dayId = dayId))
             }
+            val oldSets = old.find { it.planned.id == pe.planned.id }?.sets ?: emptyList()
+            for (goneSet in oldSets) {
+                if (pe.sets.none { it.id == goneSet.id }) dao.deletePlannedSet(goneSet)
+            }
+            pe.sortedSets.forEachIndexed { position, set ->
+                val row = set.copy(plannedExerciseId = realId, position = position)
+                if (row.id > 0) dao.updatePlannedSet(row) else dao.insertPlannedSet(row.copy(id = 0))
+            }
+        }
+        if (hasNewRows) {
+            val fresh = dao.dayWithContent(dayId)
+            day.value = fresh
+            edits.rebaseline(fresh)
+            edits.clearHistory()
+        } else {
+            edits.rebaseline(content)
         }
     }
 
@@ -418,6 +431,24 @@ fun DayEditorScreen(
     val blockReorder = rememberReorderState { from, to -> vm.moveBlock(from, to) }
     val orderLocked = rememberReorderLock(settings.listsLockedByDefault)
 
+    // Leaving keeps the draft rather than losing it: Done applies it, and Back
+    // asks. Once only, so a second tap cannot pop the screen below.
+    var leaving by remember { mutableStateOf(false) }
+    val saveAndLeave = {
+        if (!leaving) {
+            leaving = true
+            vm.applyChanges { nav.popBackStack() }
+        }
+    }
+    UnsavedChangesGuard(
+        hasPendingChanges = hasPendingChanges,
+        onSave = saveAndLeave,
+        onDiscard = {
+            vm.cancelChanges()
+            nav.popBackStack()
+        },
+    )
+
     Column(Modifier.fillMaxSize()) {
     LazyColumn(
         modifier = Modifier
@@ -435,7 +466,7 @@ fun DayEditorScreen(
                     Icon(Icons.Filled.Redo, stringResource(R.string.redo))
                 }
                 ReorderLockButton(orderLocked)
-                TextButton(onClick = { nav.popBackStack() }) {
+                TextButton(onClick = saveAndLeave) {
                     Text(stringResource(R.string.done))
                 }
             }

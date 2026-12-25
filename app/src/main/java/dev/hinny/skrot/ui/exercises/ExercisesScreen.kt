@@ -1,5 +1,6 @@
 package dev.hinny.skrot.ui.exercises
 
+import dev.hinny.skrot.ui.common.FabClearance
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -389,7 +390,7 @@ fun ExercisesScreen(container: AppContainer, nav: NavHostController) {
                         }
                     }
                 }
-                item { Spacer(Modifier.height(80.dp)) }
+                item { Spacer(Modifier.height(FabClearance)) }
             }
         }
     }
